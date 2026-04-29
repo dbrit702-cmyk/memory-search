@@ -6,6 +6,8 @@ import {
   ActivityIndicator,
   StyleSheet,
   ScrollView,
+  AppState,
+  AppStateStatus,
 } from 'react-native';
 import { usePermissions } from '../permissions/usePermissions';
 import { screenshotSource } from '../media/screenshotSource';
@@ -18,6 +20,7 @@ import {
   countAll,
   countDeleted,
 } from '../db/repositories/mediaAssetsRepo';
+import { checkPermission } from '../permissions/permissionsService';
 
 export default function HomeScreen() {
   const { permissionState, request, openAppSettings } = usePermissions();
@@ -26,6 +29,8 @@ export default function HomeScreen() {
   const [deletedCount, setDeletedCount] = React.useState<number | null>(null);
   const [scanning, setScanning] = React.useState(false);
   const [scanStatus, setScanStatus] = React.useState('');
+  const [scanError, setScanError] = React.useState('');
+  const scanCancelledRef = React.useRef(false);
 
   React.useEffect(() => {
     const db = getDatabase();
@@ -38,6 +43,18 @@ export default function HomeScreen() {
       countScreenshots();
     }
   }, [permissionState]);
+
+  React.useEffect(() => {
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+    return () => subscription.remove();
+  }, [scanning]);
+
+  function handleAppStateChange(state: AppStateStatus) {
+    if (state === 'background' && scanning) {
+      scanCancelledRef.current = true;
+      setScanStatus('Scan paused - app went to background');
+    }
+  }
 
   async function countScreenshots() {
     let total = 0;
@@ -60,19 +77,57 @@ export default function HomeScreen() {
   }
 
   async function scanNow() {
+    setScanError('');
+    setScanStatus('');
+    scanCancelledRef.current = false;
+
+    const currentPermission = await checkPermission();
+    if (currentPermission !== 'granted-full' && currentPermission !== 'granted-partial') {
+      setScanError('Permission was revoked. Please grant access and try again.');
+      return;
+    }
+
     setScanning(true);
-    setScanStatus('Scanning...');
+    setScanStatus('Starting scan...');
     const seenAssetIds: string[] = [];
     let cursor: string | undefined = undefined;
     let total = 0;
+    let errors = 0;
 
     try {
       do {
+        if (scanCancelledRef.current) {
+          setScanStatus('Scan paused at ' + total + ' screenshots.');
+          setScanning(false);
+          refreshDbCounts();
+          return;
+        }
+
+        const midScanPermission = await checkPermission();
+        if (midScanPermission !== 'granted-full' && midScanPermission !== 'granted-partial') {
+          setScanError('Permission revoked during scan. ' + total + ' screenshots saved.');
+          setScanning(false);
+          refreshDbCounts();
+          return;
+        }
+
         const { assets, nextCursor } = await screenshotSource.listAssets(cursor);
+
+        if (assets.length === 0 && !cursor) {
+          setScanStatus('No screenshots found in album.');
+          setScanning(false);
+          refreshDbCounts();
+          return;
+        }
+
         for (const asset of assets) {
-          upsertAsset(asset);
-          seenAssetIds.push(asset.id);
-          total++;
+          try {
+            upsertAsset(asset);
+            seenAssetIds.push(asset.id);
+            total++;
+          } catch (e: any) {
+            errors++;
+          }
           if (total % 50 === 0) {
             setScanStatus('Scanned ' + total + ' screenshots...');
           }
@@ -82,9 +137,14 @@ export default function HomeScreen() {
 
       markMissingAsDeleted(seenAssetIds);
       refreshDbCounts();
-      setScanStatus('Done! ' + total + ' screenshots scanned.');
+
+      if (errors > 0) {
+        setScanStatus('Done. ' + total + ' saved, ' + errors + ' errors.');
+      } else {
+        setScanStatus('Done! ' + total + ' screenshots saved.');
+      }
     } catch (e: any) {
-      setScanStatus('Error: ' + e.message);
+      setScanError('Scan failed: ' + e.message);
     } finally {
       setScanning(false);
     }
@@ -144,8 +204,15 @@ export default function HomeScreen() {
             <Text style={styles.scanStatus}>{scanStatus}</Text>
           )}
 
+          {scanError.length > 0 && (
+            <Text style={styles.scanError}>{scanError}</Text>
+          )}
+
           {scanning ? (
-            <ActivityIndicator size="large" color={theme.colors.primary} style={styles.spinner} />
+            <View style={styles.scanningContainer}>
+              <ActivityIndicator size="large" color={theme.colors.primary} />
+              <Text style={styles.scanningText}>Scanning...</Text>
+            </View>
           ) : (
             <TouchableOpacity style={styles.button} onPress={scanNow}>
               <Text style={styles.buttonText}>Scan Now</Text>
@@ -268,10 +335,22 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.sm,
     color: theme.colors.textSecondary,
     textAlign: 'center',
-    marginBottom: theme.spacing.md,
+    marginBottom: theme.spacing.sm,
   },
-  spinner: {
+  scanError: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.error,
+    textAlign: 'center',
+    marginBottom: theme.spacing.sm,
+  },
+  scanningContainer: {
+    alignItems: 'center',
     marginTop: theme.spacing.lg,
+  },
+  scanningText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.textSecondary,
+    marginTop: theme.spacing.sm,
   },
   amberBanner: {
     backgroundColor: theme.colors.surface,
