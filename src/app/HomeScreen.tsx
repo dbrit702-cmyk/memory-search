@@ -10,14 +10,28 @@ import {
 import { usePermissions } from '../permissions/usePermissions';
 import { screenshotSource } from '../media/screenshotSource';
 import { theme } from './theme';
-import { open } from '@op-engineering/op-sqlite';
-import TextRecognition from '@react-native-ml-kit/text-recognition';
+import { getDatabase } from '../db/database';
+import { initializeDatabase } from '../db/migrations/001_init';
+import {
+  upsertAsset,
+  markMissingAsDeleted,
+  countAll,
+  countDeleted,
+} from '../db/repositories/mediaAssetsRepo';
 
 export default function HomeScreen() {
   const { permissionState, request, openAppSettings } = usePermissions();
-  const [count, setCount] = React.useState<number | null>(null);
-  const [loading, setLoading] = React.useState(false);
-  const [testResults, setTestResults] = React.useState<string[]>([]);
+  const [screenshotCount, setScreenshotCount] = React.useState<number | null>(null);
+  const [dbCount, setDbCount] = React.useState<number | null>(null);
+  const [deletedCount, setDeletedCount] = React.useState<number | null>(null);
+  const [scanning, setScanning] = React.useState(false);
+  const [scanStatus, setScanStatus] = React.useState('');
+
+  React.useEffect(() => {
+    const db = getDatabase();
+    initializeDatabase(db);
+    refreshDbCounts();
+  }, []);
 
   React.useEffect(() => {
     if (permissionState === 'granted-full' || permissionState === 'granted-partial') {
@@ -26,7 +40,6 @@ export default function HomeScreen() {
   }, [permissionState]);
 
   async function countScreenshots() {
-    setLoading(true);
     let total = 0;
     let cursor: string | undefined = undefined;
     try {
@@ -35,113 +48,46 @@ export default function HomeScreen() {
         total += assets.length;
         cursor = nextCursor;
       } while (cursor);
-      setCount(total);
+      setScreenshotCount(total);
     } catch (e) {
-      setCount(0);
+      setScreenshotCount(0);
+    }
+  }
+
+  function refreshDbCounts() {
+    setDbCount(countAll());
+    setDeletedCount(countDeleted());
+  }
+
+  async function scanNow() {
+    setScanning(true);
+    setScanStatus('Scanning...');
+    const seenAssetIds: string[] = [];
+    let cursor: string | undefined = undefined;
+    let total = 0;
+
+    try {
+      do {
+        const { assets, nextCursor } = await screenshotSource.listAssets(cursor);
+        for (const asset of assets) {
+          upsertAsset(asset);
+          seenAssetIds.push(asset.id);
+          total++;
+          if (total % 50 === 0) {
+            setScanStatus('Scanned ' + total + ' screenshots...');
+          }
+        }
+        cursor = nextCursor;
+      } while (cursor);
+
+      markMissingAsDeleted(seenAssetIds);
+      refreshDbCounts();
+      setScanStatus('Done! ' + total + ' screenshots scanned.');
+    } catch (e: any) {
+      setScanStatus('Error: ' + e.message);
     } finally {
-      setLoading(false);
+      setScanning(false);
     }
-  }
-
-  function log(msg: string) {
-    setTestResults(prev => [...prev, msg]);
-  }
-
-  async function runSmokeTests() {
-    setTestResults([]);
-    log('Starting smoke tests...');
-
-    // TEST 1 - URI BEHAVIOR
-    try {
-      log('--- TEST 1: URI Behavior ---');
-      const { assets } = await screenshotSource.listAssets();
-      if (assets.length > 0) {
-        const uri = assets[0].uri;
-        log('URI type: ' + uri.substring(0, 30));
-        if (uri.startsWith('file://')) {
-          log('PASSED TEST 1: file:// URI detected');
-        } else if (uri.startsWith('content://')) {
-          log('WARNING TEST 1: content:// URI - toFileUri() will be needed');
-        } else {
-          log('WARNING TEST 1: Unknown URI type');
-        }
-      } else {
-        log('WARNING TEST 1: No assets found');
-      }
-    } catch (e: any) {
-      log('FAILED TEST 1: ' + e.message);
-    }
-
-    // TEST 2 - OCR LINKAGE
-    try {
-      log('--- TEST 2: OCR Linkage ---');
-      const { assets } = await screenshotSource.listAssets();
-      if (assets.length > 0) {
-        const asset = assets[0];
-        const uri = asset.uri.startsWith('file://')
-          ? asset.uri
-          : await screenshotSource.resolveUri(asset);
-        log('OCR URI: ' + uri.substring(0, 30));
-        const result = await TextRecognition.recognize(uri);
-        log('PASSED TEST 2: OCR returned ' + result.blocks.length + ' blocks');
-        if (result.text.length > 0) {
-          log('Sample text: ' + result.text.substring(0, 50));
-        } else {
-          log('Note: No text found in first screenshot');
-        }
-      } else {
-        log('WARNING TEST 2: No assets found');
-      }
-    } catch (e: any) {
-      log('FAILED TEST 2: ' + e.message);
-    }
-
-    // TEST 3 - FTS5 VERIFICATION
-    try {
-      log('--- TEST 3: FTS5 Verification ---');
-      const db = open({ name: 'smoke_test.db' });
-      db.execute('CREATE VIRTUAL TABLE IF NOT EXISTS fts_check USING fts5(content)');
-      db.execute("INSERT INTO fts_check VALUES ('hello world')");
-      const result = db.execute("SELECT * FROM fts_check WHERE fts_check MATCH 'hello'") as any;
-      const pragmaResult = db.execute('PRAGMA compile_options') as any;
-      log('TEST 3 result keys: ' + Object.keys(result).join(', '));
-      log('TEST 3 result: ' + JSON.stringify(result).substring(0, 150));
-      const options: string[] = pragmaResult.rows?._array?.map((r: any) => r.compile_option)
-        ?? pragmaResult.rows?.map((r: any) => r.compile_option)
-        ?? [];
-      const hasFts5 = options.some((o: string) => o.includes('FTS5'));
-      db.execute('DROP TABLE IF EXISTS fts_check');
-      db.close();
-      log('PASSED TEST 3: FTS5 compiled and query ran');
-      log('FTS5 in compile options: ' + (hasFts5 ? 'YES' : 'NOT FOUND'));
-    } catch (e: any) {
-      log('FAILED TEST 3: ' + e.message);
-    }
-
-    // TEST 4 - INSERT PERFORMANCE
-    try {
-      log('--- TEST 4: Insert Performance ---');
-      const db = open({ name: 'perf_test.db' });
-      db.execute('CREATE TABLE IF NOT EXISTS perf_test (id INTEGER PRIMARY KEY, val TEXT)');
-      const start = Date.now();
-      await db.transaction(async (tx) => {
-        for (let i = 0; i < 5000; i++) {
-          tx.execute('INSERT INTO perf_test VALUES (?, ?)', [i, 'value_' + i]);
-        }
-      });
-      const elapsed = Date.now() - start;
-      db.execute('DROP TABLE perf_test');
-      db.close();
-      if (elapsed < 1000) {
-        log('PASSED TEST 4: 5000 inserts in ' + elapsed + 'ms');
-      } else {
-        log('SLOW TEST 4: 5000 inserts took ' + elapsed + 'ms (over 1000ms)');
-      }
-    } catch (e: any) {
-      log('FAILED TEST 4: ' + e.message);
-    }
-
-    log('--- Smoke tests complete ---');
   }
 
   return (
@@ -176,17 +122,35 @@ export default function HomeScreen() {
               </TouchableOpacity>
             </View>
           )}
-          {loading ? (
-            <ActivityIndicator size="large" color={theme.colors.primary} />
-          ) : (
-            <>
-              <Text style={styles.countLabel}>Screenshots found</Text>
-              <Text style={styles.countNumber}>{count ?? '-'}</Text>
-            </>
+
+          <View style={styles.statsContainer}>
+            <View style={styles.statBox}>
+              <Text style={styles.statNumber}>{screenshotCount ?? '-'}</Text>
+              <Text style={styles.statLabel}>Found</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statBox}>
+              <Text style={styles.statNumber}>{dbCount ?? '-'}</Text>
+              <Text style={styles.statLabel}>Saved</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statBox}>
+              <Text style={styles.statNumber}>{deletedCount ?? '-'}</Text>
+              <Text style={styles.statLabel}>Removed</Text>
+            </View>
+          </View>
+
+          {scanStatus.length > 0 && (
+            <Text style={styles.scanStatus}>{scanStatus}</Text>
           )}
-          <TouchableOpacity style={styles.testButton} onPress={runSmokeTests}>
-            <Text style={styles.buttonText}>Run Smoke Tests</Text>
-          </TouchableOpacity>
+
+          {scanning ? (
+            <ActivityIndicator size="large" color={theme.colors.primary} style={styles.spinner} />
+          ) : (
+            <TouchableOpacity style={styles.button} onPress={scanNow}>
+              <Text style={styles.buttonText}>Scan Now</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
 
@@ -211,16 +175,6 @@ export default function HomeScreen() {
           <TouchableOpacity style={styles.button} onPress={openAppSettings}>
             <Text style={styles.buttonText}>Open Settings</Text>
           </TouchableOpacity>
-        </View>
-      )}
-
-      {testResults.length > 0 && (
-        <View style={styles.testResults}>
-          {testResults.map((result, index) => (
-            <Text key={index} style={styles.testResultText}>
-              {result}
-            </Text>
-          ))}
         </View>
       )}
     </ScrollView>
@@ -276,30 +230,48 @@ const styles = StyleSheet.create({
     paddingHorizontal: theme.spacing.xl,
     paddingVertical: theme.spacing.md,
     borderRadius: theme.radius.md,
-  },
-  testButton: {
-    backgroundColor: theme.colors.surface,
-    paddingHorizontal: theme.spacing.xl,
-    paddingVertical: theme.spacing.md,
-    borderRadius: theme.radius.md,
     marginTop: theme.spacing.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.primary,
   },
   buttonText: {
     color: theme.colors.textPrimary,
     fontSize: theme.fontSize.md,
     fontWeight: '600',
   },
-  countLabel: {
-    fontSize: theme.fontSize.md,
-    color: theme.colors.textSecondary,
-    marginBottom: theme.spacing.sm,
+  statsContainer: {
+    flexDirection: 'row',
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.lg,
+    marginBottom: theme.spacing.lg,
+    width: '100%',
   },
-  countNumber: {
-    fontSize: 64,
+  statBox: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  statNumber: {
+    fontSize: theme.fontSize.xxl,
     fontWeight: '700',
     color: theme.colors.textPrimary,
+  },
+  statLabel: {
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.textSecondary,
+    marginTop: 4,
+  },
+  statDivider: {
+    width: 1,
+    backgroundColor: theme.colors.divider,
+    marginHorizontal: theme.spacing.sm,
+  },
+  scanStatus: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.textSecondary,
+    textAlign: 'center',
+    marginBottom: theme.spacing.md,
+  },
+  spinner: {
+    marginTop: theme.spacing.lg,
   },
   amberBanner: {
     backgroundColor: theme.colors.surface,
@@ -319,17 +291,5 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.sm,
     color: theme.colors.primary,
     fontWeight: '600',
-  },
-  testResults: {
-    margin: theme.spacing.md,
-    padding: theme.spacing.md,
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.md,
-  },
-  testResultText: {
-    fontSize: theme.fontSize.xs,
-    color: theme.colors.textSecondary,
-    marginBottom: 4,
-    fontFamily: 'monospace',
   },
 });
