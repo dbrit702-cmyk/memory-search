@@ -31,8 +31,8 @@ export async function getAssets(
     mediaType: 'photo',
     first: 200,
     after: cursor,
+    sortBy: [[MediaLibrary.SortBy.creationTime, false]],
   });
-
   return {
     assets: result.assets,
     nextCursor: result.hasNextPage ? result.endCursor : undefined,

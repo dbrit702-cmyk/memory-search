@@ -3,13 +3,10 @@ import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Text } from 'react-native';
 import HomeScreen from './HomeScreen';
+import SearchScreen from './SearchScreen';
 import { theme } from './theme';
 
 const Tab = createBottomTabNavigator();
-
-function SearchScreen() {
-  return null;
-}
 
 export default function RootNavigator() {
   return (

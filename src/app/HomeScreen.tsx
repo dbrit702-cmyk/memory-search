@@ -19,20 +19,23 @@ import {
   markMissingAsDeleted,
   countAll,
   countDeleted,
+  findByAssetId,
 } from '../db/repositories/mediaAssetsRepo';
 import { checkPermission } from '../permissions/permissionsService';
 import { toFileUri, recognizeText } from '../ocr/ocrService';
+import { upsertOcrResult, countIndexed } from '../db/repositories/ocrResultsRepo';
 
 export default function HomeScreen() {
   const { permissionState, request, openAppSettings } = usePermissions();
   const [screenshotCount, setScreenshotCount] = React.useState<number | null>(null);
   const [dbCount, setDbCount] = React.useState<number | null>(null);
   const [deletedCount, setDeletedCount] = React.useState<number | null>(null);
+  const [indexedCount, setIndexedCount] = React.useState<number>(0);
   const [scanning, setScanning] = React.useState(false);
+  const [indexing, setIndexing] = React.useState(false);
   const [scanStatus, setScanStatus] = React.useState('');
   const [scanError, setScanError] = React.useState('');
-  const [ocrResult, setOcrResult] = React.useState('');
-  const [ocrRunning, setOcrRunning] = React.useState(false);
+  const [indexStatus, setIndexStatus] = React.useState('');
   const scanCancelledRef = React.useRef(false);
 
   React.useEffect(() => {
@@ -77,6 +80,7 @@ export default function HomeScreen() {
   function refreshDbCounts() {
     setDbCount(countAll());
     setDeletedCount(countDeleted());
+    setIndexedCount(countIndexed());
   }
 
   async function scanNow() {
@@ -153,31 +157,58 @@ export default function HomeScreen() {
     }
   }
 
-  async function ocrOneScreenshot() {
-    setOcrResult('');
-    setOcrRunning(true);
+  async function indexTen() {
+    setIndexStatus('');
+    setIndexing(true);
+    let indexed = 0;
+    let errors = 0;
+
     try {
       const { assets } = await screenshotSource.listAssets();
-      if (assets.length === 0) {
-        setOcrResult('No screenshots found.');
-        return;
+      const toIndex = assets.slice(0, 10);
+
+      for (const asset of toIndex) {
+        try {
+          setIndexStatus('Indexing ' + (indexed + 1) + ' of ' + toIndex.length + '...');
+
+          const row = findByAssetId(asset.id);
+          if (!row) {
+            upsertAsset(asset);
+          }
+
+          const freshRow = findByAssetId(asset.id);
+          if (!freshRow) {
+            errors++;
+            continue;
+          }
+
+          const fileUri = await toFileUri(asset.uri, asset.id);
+          const result = await recognizeText(fileUri);
+          upsertOcrResult(
+            freshRow.id,
+            result.text,
+            result.hasText,
+            result.wordCount,
+            result.durationMs
+          );
+          indexed++;
+
+          await new Promise(r => setTimeout(r, 0));
+        } catch (e: any) {
+          errors++;
+        }
       }
-      const asset = assets[0];
-      setOcrResult('Getting URI...');
-      const fileUri = await toFileUri(asset.uri, asset.id);
-      setOcrResult('Running OCR...');
-      const result = await recognizeText(fileUri);
-      setOcrResult(
-        'Done in ' + result.durationMs + 'ms\n' +
-        'Blocks: ' + result.blockCount + '\n' +
-        'Words: ' + result.wordCount + '\n' +
-        'Has text: ' + result.hasText + '\n\n' +
-        (result.hasText ? result.text.substring(0, 200) : 'No text found in this screenshot.')
+
+      refreshDbCounts();
+      setIndexStatus(
+        'Done! ' + indexed + ' indexed' +
+        (errors > 0 ? ', ' + errors + ' errors' : '') +
+        '. Go to Search tab to test.'
       );
     } catch (e: any) {
-      setOcrResult('OCR failed: ' + e.message);
+      setIndexStatus('Index failed: ' + e.message);
     } finally {
-      setOcrRunning(false);
+      setIndexing(false);
     }
   }
 
@@ -226,8 +257,8 @@ export default function HomeScreen() {
             </View>
             <View style={styles.statDivider} />
             <View style={styles.statBox}>
-              <Text style={styles.statNumber}>{deletedCount ?? '-'}</Text>
-              <Text style={styles.statLabel}>Removed</Text>
+              <Text style={styles.statNumber}>{indexedCount}</Text>
+              <Text style={styles.statLabel}>Indexed</Text>
             </View>
           </View>
 
@@ -237,6 +268,10 @@ export default function HomeScreen() {
 
           {scanError.length > 0 && (
             <Text style={styles.scanError}>{scanError}</Text>
+          )}
+
+          {indexStatus.length > 0 && (
+            <Text style={styles.scanStatus}>{indexStatus}</Text>
           )}
 
           {scanning ? (
@@ -250,19 +285,15 @@ export default function HomeScreen() {
             </TouchableOpacity>
           )}
 
-          <TouchableOpacity
-            style={styles.devButton}
-            onPress={ocrOneScreenshot}
-            disabled={ocrRunning}>
-            <Text style={styles.devButtonText}>
-              {ocrRunning ? 'Running OCR...' : 'OCR One Screenshot'}
-            </Text>
-          </TouchableOpacity>
-
-          {ocrResult.length > 0 && (
-            <View style={styles.ocrResultBox}>
-              <Text style={styles.ocrResultText}>{ocrResult}</Text>
+          {indexing ? (
+            <View style={styles.scanningContainer}>
+              <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+              <Text style={styles.scanningText}>{indexStatus}</Text>
             </View>
+          ) : (
+            <TouchableOpacity style={styles.devButton} onPress={indexTen}>
+              <Text style={styles.devButtonText}>Index 10 Screenshots</Text>
+            </TouchableOpacity>
           )}
         </View>
       )}
@@ -430,18 +461,5 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.sm,
     color: theme.colors.primary,
     fontWeight: '600',
-  },
-  ocrResultBox: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.md,
-    padding: theme.spacing.md,
-    marginTop: theme.spacing.md,
-    width: '100%',
-  },
-  ocrResultText: {
-    fontSize: theme.fontSize.xs,
-    color: theme.colors.textSecondary,
-    fontFamily: 'monospace',
-    lineHeight: 18,
   },
 });
