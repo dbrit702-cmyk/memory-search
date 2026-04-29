@@ -2,6 +2,14 @@
   "name": "memory-search",
   "version": "1.0.0",
   "main": "index.ts",
+  "op-sqlite": {
+    "fts5": true,
+    "performanceMode": true,
+    "rtree": false,
+    "sqlcipher": false,
+    "libsql": false,
+    "iosSqlite": false
+  },
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
@@ -9,6 +17,8 @@
     "web": "expo start --web"
   },
   "dependencies": {
+    "@op-engineering/op-sqlite": "^15.2.12",
+    "@react-native-ml-kit/text-recognition": "^2.0.0",
     "@react-navigation/bottom-tabs": "^7.15.10",
     "@react-navigation/native": "^7.2.2",
     "expo": "~54.0.33",
