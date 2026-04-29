@@ -21,6 +21,7 @@ import {
   countDeleted,
 } from '../db/repositories/mediaAssetsRepo';
 import { checkPermission } from '../permissions/permissionsService';
+import { toFileUri, recognizeText } from '../ocr/ocrService';
 
 export default function HomeScreen() {
   const { permissionState, request, openAppSettings } = usePermissions();
@@ -30,6 +31,8 @@ export default function HomeScreen() {
   const [scanning, setScanning] = React.useState(false);
   const [scanStatus, setScanStatus] = React.useState('');
   const [scanError, setScanError] = React.useState('');
+  const [ocrResult, setOcrResult] = React.useState('');
+  const [ocrRunning, setOcrRunning] = React.useState(false);
   const scanCancelledRef = React.useRef(false);
 
   React.useEffect(() => {
@@ -150,6 +153,34 @@ export default function HomeScreen() {
     }
   }
 
+  async function ocrOneScreenshot() {
+    setOcrResult('');
+    setOcrRunning(true);
+    try {
+      const { assets } = await screenshotSource.listAssets();
+      if (assets.length === 0) {
+        setOcrResult('No screenshots found.');
+        return;
+      }
+      const asset = assets[0];
+      setOcrResult('Getting URI...');
+      const fileUri = await toFileUri(asset.uri, asset.id);
+      setOcrResult('Running OCR...');
+      const result = await recognizeText(fileUri);
+      setOcrResult(
+        'Done in ' + result.durationMs + 'ms\n' +
+        'Blocks: ' + result.blockCount + '\n' +
+        'Words: ' + result.wordCount + '\n' +
+        'Has text: ' + result.hasText + '\n\n' +
+        (result.hasText ? result.text.substring(0, 200) : 'No text found in this screenshot.')
+      );
+    } catch (e: any) {
+      setOcrResult('OCR failed: ' + e.message);
+    } finally {
+      setOcrRunning(false);
+    }
+  }
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {permissionState === 'unknown' && (
@@ -217,6 +248,21 @@ export default function HomeScreen() {
             <TouchableOpacity style={styles.button} onPress={scanNow}>
               <Text style={styles.buttonText}>Scan Now</Text>
             </TouchableOpacity>
+          )}
+
+          <TouchableOpacity
+            style={styles.devButton}
+            onPress={ocrOneScreenshot}
+            disabled={ocrRunning}>
+            <Text style={styles.devButtonText}>
+              {ocrRunning ? 'Running OCR...' : 'OCR One Screenshot'}
+            </Text>
+          </TouchableOpacity>
+
+          {ocrResult.length > 0 && (
+            <View style={styles.ocrResultBox}>
+              <Text style={styles.ocrResultText}>{ocrResult}</Text>
+            </View>
           )}
         </View>
       )}
@@ -304,6 +350,20 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.md,
     fontWeight: '600',
   },
+  devButton: {
+    backgroundColor: theme.colors.surface,
+    paddingHorizontal: theme.spacing.xl,
+    paddingVertical: theme.spacing.md,
+    borderRadius: theme.radius.md,
+    marginTop: theme.spacing.md,
+    borderWidth: 1,
+    borderColor: theme.colors.textHint,
+  },
+  devButtonText: {
+    color: theme.colors.textSecondary,
+    fontSize: theme.fontSize.sm,
+    fontWeight: '600',
+  },
   statsContainer: {
     flexDirection: 'row',
     backgroundColor: theme.colors.surface,
@@ -370,5 +430,18 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.sm,
     color: theme.colors.primary,
     fontWeight: '600',
+  },
+  ocrResultBox: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+    marginTop: theme.spacing.md,
+    width: '100%',
+  },
+  ocrResultText: {
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.textSecondary,
+    fontFamily: 'monospace',
+    lineHeight: 18,
   },
 });
