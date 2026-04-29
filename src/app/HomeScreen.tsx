@@ -19,11 +19,11 @@ import {
   markMissingAsDeleted,
   countAll,
   countDeleted,
-  findByAssetId,
 } from '../db/repositories/mediaAssetsRepo';
 import { checkPermission } from '../permissions/permissionsService';
-import { toFileUri, recognizeText } from '../ocr/ocrService';
-import { upsertOcrResult, countIndexed } from '../db/repositories/ocrResultsRepo';
+import { countIndexed } from '../db/repositories/ocrResultsRepo';
+import * as indexCoordinator from '../indexer/indexCoordinator';
+import { IndexProgress } from '../indexer/indexCoordinator';
 
 export default function HomeScreen() {
   const { permissionState, request, openAppSettings } = usePermissions();
@@ -32,16 +32,22 @@ export default function HomeScreen() {
   const [deletedCount, setDeletedCount] = React.useState<number | null>(null);
   const [indexedCount, setIndexedCount] = React.useState<number>(0);
   const [scanning, setScanning] = React.useState(false);
-  const [indexing, setIndexing] = React.useState(false);
   const [scanStatus, setScanStatus] = React.useState('');
   const [scanError, setScanError] = React.useState('');
-  const [indexStatus, setIndexStatus] = React.useState('');
+  const [indexProgress, setIndexProgress] = React.useState<IndexProgress | null>(null);
   const scanCancelledRef = React.useRef(false);
 
   React.useEffect(() => {
     const db = getDatabase();
     initializeDatabase(db);
     refreshDbCounts();
+
+    indexCoordinator.onProgress((progress) => {
+      setIndexProgress(progress);
+      if (progress.status === 'completed' || progress.status === 'paused') {
+        refreshDbCounts();
+      }
+    });
   }, []);
 
   React.useEffect(() => {
@@ -56,9 +62,12 @@ export default function HomeScreen() {
   }, [scanning]);
 
   function handleAppStateChange(state: AppStateStatus) {
-    if (state === 'background' && scanning) {
-      scanCancelledRef.current = true;
-      setScanStatus('Scan paused - app went to background');
+    if (state === 'background') {
+      if (scanning) {
+        scanCancelledRef.current = true;
+        setScanStatus('Scan paused - app went to background');
+      }
+      indexCoordinator.pause();
     }
   }
 
@@ -157,60 +166,31 @@ export default function HomeScreen() {
     }
   }
 
-  async function indexTen() {
-    setIndexStatus('');
-    setIndexing(true);
-    let indexed = 0;
-    let errors = 0;
-
-    try {
-      const { assets } = await screenshotSource.listAssets();
-      const toIndex = assets.slice(0, 10);
-
-      for (const asset of toIndex) {
-        try {
-          setIndexStatus('Indexing ' + (indexed + 1) + ' of ' + toIndex.length + '...');
-
-          const row = findByAssetId(asset.id);
-          if (!row) {
-            upsertAsset(asset);
-          }
-
-          const freshRow = findByAssetId(asset.id);
-          if (!freshRow) {
-            errors++;
-            continue;
-          }
-
-          const fileUri = await toFileUri(asset.uri, asset.id);
-          const result = await recognizeText(fileUri);
-          upsertOcrResult(
-            freshRow.id,
-            result.text,
-            result.hasText,
-            result.wordCount,
-            result.durationMs
-          );
-          indexed++;
-
-          await new Promise(r => setTimeout(r, 0));
-        } catch (e: any) {
-          errors++;
-        }
-      }
-
-      refreshDbCounts();
-      setIndexStatus(
-        'Done! ' + indexed + ' indexed' +
-        (errors > 0 ? ', ' + errors + ' errors' : '') +
-        '. Go to Search tab to test.'
-      );
-    } catch (e: any) {
-      setIndexStatus('Index failed: ' + e.message);
-    } finally {
-      setIndexing(false);
-    }
+  function startIndexing() {
+    indexCoordinator.start();
   }
+
+  function pauseIndexing() {
+    indexCoordinator.pause();
+  }
+
+  function getProgressPercent(): number {
+    if (!indexProgress || indexProgress.total === 0) return 0;
+    return Math.round((indexProgress.processed / indexProgress.total) * 100);
+  }
+
+  function getProgressLabel(): string {
+    if (!indexProgress) return '';
+    const { processed, total, succeeded, failed, status } = indexProgress;
+    if (status === 'completed') return 'Up to date';
+    if (status === 'paused') return 'Paused at ' + processed + ' of ' + total;
+    if (status === 'failed') return 'Indexing failed';
+    return processed + ' of ' + total + (failed > 0 ? '  ' + failed + ' errors' : '');
+  }
+
+  const isIndexing = indexProgress?.status === 'running';
+  const isPaused = indexProgress?.status === 'paused';
+  const isCompleted = indexProgress?.status === 'completed';
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -270,10 +250,6 @@ export default function HomeScreen() {
             <Text style={styles.scanError}>{scanError}</Text>
           )}
 
-          {indexStatus.length > 0 && (
-            <Text style={styles.scanStatus}>{indexStatus}</Text>
-          )}
-
           {scanning ? (
             <View style={styles.scanningContainer}>
               <ActivityIndicator size="large" color={theme.colors.primary} />
@@ -285,16 +261,52 @@ export default function HomeScreen() {
             </TouchableOpacity>
           )}
 
-          {indexing ? (
-            <View style={styles.scanningContainer}>
-              <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-              <Text style={styles.scanningText}>{indexStatus}</Text>
+          <View style={styles.indexContainer}>
+            {indexProgress && (
+              <>
+                <View style={styles.progressBarBackground}>
+                  <View
+                    style={[
+                      styles.progressBarFill,
+                      { width: (getProgressPercent() + '%') as any },
+                      isCompleted && styles.progressBarComplete,
+                    ]}
+                  />
+                </View>
+                <Text style={styles.progressLabel}>{getProgressLabel()}</Text>
+              </>
+            )}
+
+            <View style={styles.indexButtons}>
+              {!isIndexing && !isPaused && (
+                <TouchableOpacity style={styles.indexButton} onPress={startIndexing}>
+                  <Text style={styles.indexButtonText}>
+                    {isCompleted ? 'Reindex All' : 'Start Indexing'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {isIndexing && (
+                <TouchableOpacity style={styles.pauseButton} onPress={pauseIndexing}>
+                  <Text style={styles.indexButtonText}>Pause</Text>
+                </TouchableOpacity>
+              )}
+
+              {isPaused && (
+                <TouchableOpacity style={styles.indexButton} onPress={startIndexing}>
+                  <Text style={styles.indexButtonText}>Resume</Text>
+                </TouchableOpacity>
+              )}
+
+              {isIndexing && (
+                <ActivityIndicator
+                  size="small"
+                  color={theme.colors.primary}
+                  style={styles.indexSpinner}
+                />
+              )}
             </View>
-          ) : (
-            <TouchableOpacity style={styles.devButton} onPress={indexTen}>
-              <Text style={styles.devButtonText}>Index 10 Screenshots</Text>
-            </TouchableOpacity>
-          )}
+          </View>
         </View>
       )}
 
@@ -381,20 +393,6 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.md,
     fontWeight: '600',
   },
-  devButton: {
-    backgroundColor: theme.colors.surface,
-    paddingHorizontal: theme.spacing.xl,
-    paddingVertical: theme.spacing.md,
-    borderRadius: theme.radius.md,
-    marginTop: theme.spacing.md,
-    borderWidth: 1,
-    borderColor: theme.colors.textHint,
-  },
-  devButtonText: {
-    color: theme.colors.textSecondary,
-    fontSize: theme.fontSize.sm,
-    fontWeight: '600',
-  },
   statsContainer: {
     flexDirection: 'row',
     backgroundColor: theme.colors.surface,
@@ -461,5 +459,59 @@ const styles = StyleSheet.create({
     fontSize: theme.fontSize.sm,
     color: theme.colors.primary,
     fontWeight: '600',
+  },
+  indexContainer: {
+    width: '100%',
+    marginTop: theme.spacing.lg,
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+  },
+  progressBarBackground: {
+    height: 6,
+    backgroundColor: theme.colors.surfaceVariant,
+    borderRadius: 3,
+    overflow: 'hidden',
+    marginBottom: theme.spacing.sm,
+  },
+  progressBarFill: {
+    height: '100%',
+    backgroundColor: theme.colors.primary,
+    borderRadius: 3,
+  },
+  progressBarComplete: {
+    backgroundColor: theme.colors.success,
+  },
+  progressLabel: {
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.textSecondary,
+    textAlign: 'center',
+    marginBottom: theme.spacing.sm,
+  },
+  indexButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.spacing.sm,
+  },
+  indexButton: {
+    backgroundColor: theme.colors.primary,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: theme.spacing.sm,
+    borderRadius: theme.radius.sm,
+  },
+  pauseButton: {
+    backgroundColor: theme.colors.surfaceVariant,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: theme.spacing.sm,
+    borderRadius: theme.radius.sm,
+  },
+  indexButtonText: {
+    color: theme.colors.textPrimary,
+    fontSize: theme.fontSize.sm,
+    fontWeight: '600',
+  },
+  indexSpinner: {
+    marginLeft: theme.spacing.sm,
   },
 });
