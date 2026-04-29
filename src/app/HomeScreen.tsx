@@ -25,7 +25,11 @@ import { countIndexed } from '../db/repositories/ocrResultsRepo';
 import * as indexCoordinator from '../indexer/indexCoordinator';
 import { IndexProgress } from '../indexer/indexCoordinator';
 
-export default function HomeScreen() {
+interface Props {
+  onOpenSettings: () => void;
+}
+
+export default function HomeScreen({ onOpenSettings }: Props) {
   const { permissionState, request, openAppSettings } = usePermissions();
   const [screenshotCount, setScreenshotCount] = React.useState<number | null>(null);
   const [dbCount, setDbCount] = React.useState<number | null>(null);
@@ -181,7 +185,7 @@ export default function HomeScreen() {
 
   function getProgressLabel(): string {
     if (!indexProgress) return '';
-    const { processed, total, succeeded, failed, status } = indexProgress;
+    const { processed, total, failed, status } = indexProgress;
     if (status === 'completed') return 'Up to date';
     if (status === 'paused') return 'Paused at ' + processed + ' of ' + total;
     if (status === 'failed') return 'Indexing failed';
@@ -194,6 +198,13 @@ export default function HomeScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Library</Text>
+        <TouchableOpacity onPress={onOpenSettings} style={styles.settingsButton}>
+          <Text style={styles.settingsIcon}>⚙️</Text>
+        </TouchableOpacity>
+      </View>
+
       {permissionState === 'unknown' && (
         <View style={styles.center}>
           <Text style={styles.headline}>Search what you remember</Text>
@@ -344,6 +355,25 @@ const styles = StyleSheet.create({
   },
   content: {
     flexGrow: 1,
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: theme.spacing.md,
+    paddingTop: theme.spacing.xl,
+    paddingBottom: theme.spacing.sm,
+  },
+  headerTitle: {
+    fontSize: theme.fontSize.xl,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  settingsButton: {
+    padding: theme.spacing.sm,
+  },
+  settingsIcon: {
+    fontSize: 22,
   },
   center: {
     flex: 1,
