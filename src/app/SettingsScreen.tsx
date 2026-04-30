@@ -6,6 +6,7 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  Linking,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { theme } from './theme';
@@ -15,6 +16,8 @@ import { countIndexed } from '../db/repositories/ocrResultsRepo';
 import { getLatestRun } from '../db/repositories/indexRunsRepo';
 import * as indexCoordinator from '../indexer/indexCoordinator';
 import { getDatabase } from '../db/database';
+
+const PRIVACY_POLICY_URL = 'https://dbrit702-cmyk.github.io/memory-search/privacy-policy';
 
 interface Props {
   onClose: () => void;
@@ -205,6 +208,16 @@ export default function SettingsScreen({ onClose }: Props) {
           </View>
           <Text style={styles.rowValue}>Screenshots only</Text>
         </View>
+        <View style={styles.rowDivider} />
+        <TouchableOpacity
+          style={styles.row}
+          onPress={() => Linking.openURL(PRIVACY_POLICY_URL)}>
+          <View style={styles.rowLeft}>
+            <Text style={styles.rowIcon}>🔒</Text>
+            <Text style={styles.rowTitle}>Privacy Policy</Text>
+          </View>
+          <Text style={styles.rowArrow}>›</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.privacyCard}>
