@@ -9,6 +9,7 @@ import {
   AppState,
   AppStateStatus,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePermissions } from '../permissions/usePermissions';
 import { screenshotSource } from '../media/screenshotSource';
 import { theme } from './theme';
@@ -30,10 +31,10 @@ interface Props {
 }
 
 export default function HomeScreen({ onOpenSettings }: Props) {
+  const insets = useSafeAreaInsets();
   const { permissionState, request, openAppSettings } = usePermissions();
   const [screenshotCount, setScreenshotCount] = React.useState<number | null>(null);
   const [dbCount, setDbCount] = React.useState<number | null>(null);
-  const [deletedCount, setDeletedCount] = React.useState<number | null>(null);
   const [indexedCount, setIndexedCount] = React.useState<number>(0);
   const [scanning, setScanning] = React.useState(false);
   const [scanStatus, setScanStatus] = React.useState('');
@@ -69,7 +70,7 @@ export default function HomeScreen({ onOpenSettings }: Props) {
     if (state === 'background') {
       if (scanning) {
         scanCancelledRef.current = true;
-        setScanStatus('Scan paused - app went to background');
+        setScanStatus('Scan paused');
       }
       indexCoordinator.pause();
     }
@@ -92,7 +93,6 @@ export default function HomeScreen({ onOpenSettings }: Props) {
 
   function refreshDbCounts() {
     setDbCount(countAll());
-    setDeletedCount(countDeleted());
     setIndexedCount(countIndexed());
   }
 
@@ -108,7 +108,7 @@ export default function HomeScreen({ onOpenSettings }: Props) {
     }
 
     setScanning(true);
-    setScanStatus('Starting scan...');
+    setScanStatus('Scanning...');
     const seenAssetIds: string[] = [];
     let cursor: string | undefined = undefined;
     let total = 0;
@@ -125,7 +125,7 @@ export default function HomeScreen({ onOpenSettings }: Props) {
 
         const midScanPermission = await checkPermission();
         if (midScanPermission !== 'granted-full' && midScanPermission !== 'granted-partial') {
-          setScanError('Permission revoked during scan. ' + total + ' screenshots saved.');
+          setScanError('Permission revoked during scan.');
           setScanning(false);
           refreshDbCounts();
           return;
@@ -134,7 +134,7 @@ export default function HomeScreen({ onOpenSettings }: Props) {
         const { assets, nextCursor } = await screenshotSource.listAssets(cursor);
 
         if (assets.length === 0 && !cursor) {
-          setScanStatus('No screenshots found in album.');
+          setScanStatus('No screenshots found.');
           setScanning(false);
           refreshDbCounts();
           return;
@@ -148,21 +148,13 @@ export default function HomeScreen({ onOpenSettings }: Props) {
           } catch (e: any) {
             errors++;
           }
-          if (total % 50 === 0) {
-            setScanStatus('Scanned ' + total + ' screenshots...');
-          }
         }
         cursor = nextCursor;
       } while (cursor);
 
       markMissingAsDeleted(seenAssetIds);
       refreshDbCounts();
-
-      if (errors > 0) {
-        setScanStatus('Done. ' + total + ' saved, ' + errors + ' errors.');
-      } else {
-        setScanStatus('Done! ' + total + ' screenshots saved.');
-      }
+      setScanStatus('Found ' + total + ' screenshots.');
     } catch (e: any) {
       setScanError('Scan failed: ' + e.message);
     } finally {
@@ -186,161 +178,184 @@ export default function HomeScreen({ onOpenSettings }: Props) {
   function getProgressLabel(): string {
     if (!indexProgress) return '';
     const { processed, total, failed, status } = indexProgress;
-    if (status === 'completed') return 'Up to date';
-    if (status === 'paused') return 'Paused at ' + processed + ' of ' + total;
+    if (status === 'completed') return 'Index up to date';
+    if (status === 'paused') return 'Paused — ' + processed + ' of ' + total;
     if (status === 'failed') return 'Indexing failed';
-    return processed + ' of ' + total + (failed > 0 ? '  ' + failed + ' errors' : '');
+    return processed + ' of ' + total + ' indexed' + (failed > 0 ? ' (' + failed + ' errors)' : '');
   }
 
   const isIndexing = indexProgress?.status === 'running';
   const isPaused = indexProgress?.status === 'paused';
   const isCompleted = indexProgress?.status === 'completed';
+  const indexPercent = getProgressPercent();
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + theme.spacing.sm }]}
+      showsVerticalScrollIndicator={false}>
+
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Library</Text>
+        <View>
+          <Text style={styles.headerTitle}>Library</Text>
+          <Text style={styles.headerSubtitle}>Your screenshot index</Text>
+        </View>
         <TouchableOpacity onPress={onOpenSettings} style={styles.settingsButton}>
           <Text style={styles.settingsIcon}>⚙️</Text>
         </TouchableOpacity>
       </View>
 
       {permissionState === 'unknown' && (
-        <View style={styles.center}>
-          <Text style={styles.headline}>Search what you remember</Text>
-          <Text style={styles.body}>
-            Memory Search reads your screenshots and indexes the text entirely
-            on your device. Nothing is uploaded or shared.
-          </Text>
-          <View style={styles.pills}>
-            <Text style={styles.pill}>On-device only</Text>
-            <Text style={styles.pill}>No cloud</Text>
-            <Text style={styles.pill}>No account</Text>
+        <View style={styles.permissionCard}>
+          <View style={styles.permissionIconContainer}>
+            <Text style={styles.permissionIcon}>📸</Text>
           </View>
-          <TouchableOpacity style={styles.button} onPress={request}>
-            <Text style={styles.buttonText}>Allow Access</Text>
+          <Text style={styles.permissionTitle}>Allow screenshot access</Text>
+          <Text style={styles.permissionBody}>
+            Memory Search needs access to your screenshots to build a searchable index on your device.
+          </Text>
+          <TouchableOpacity style={styles.primaryButton} onPress={request}>
+            <Text style={styles.primaryButtonText}>Allow Access</Text>
           </TouchableOpacity>
         </View>
       )}
 
       {(permissionState === 'granted-full' || permissionState === 'granted-partial') && (
-        <View style={styles.center}>
+        <>
           {permissionState === 'granted-partial' && (
             <View style={styles.amberBanner}>
-              <Text style={styles.amberText}>
-                Limited access - only some images visible. Tap to grant full access.
-              </Text>
-              <TouchableOpacity onPress={openAppSettings}>
-                <Text style={styles.amberLink}>Grant Full Access</Text>
+              <Text style={styles.amberIcon}>⚠️</Text>
+              <View style={styles.amberContent}>
+                <Text style={styles.amberTitle}>Limited access</Text>
+                <Text style={styles.amberBody}>Only some images are visible.</Text>
+              </View>
+              <TouchableOpacity onPress={openAppSettings} style={styles.amberButton}>
+                <Text style={styles.amberButtonText}>Fix</Text>
               </TouchableOpacity>
             </View>
           )}
 
-          <View style={styles.statsContainer}>
-            <View style={styles.statBox}>
-              <Text style={styles.statNumber}>{screenshotCount ?? '-'}</Text>
-              <Text style={styles.statLabel}>Found</Text>
+          <View style={styles.statsGrid}>
+            <View style={styles.statCard}>
+              <Text style={styles.statNumber}>{screenshotCount?.toLocaleString() ?? '—'}</Text>
+              <Text style={styles.statLabel}>Screenshots</Text>
             </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statBox}>
-              <Text style={styles.statNumber}>{dbCount ?? '-'}</Text>
+            <View style={styles.statCard}>
+              <Text style={styles.statNumber}>{dbCount?.toLocaleString() ?? '—'}</Text>
               <Text style={styles.statLabel}>Saved</Text>
             </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statBox}>
-              <Text style={styles.statNumber}>{indexedCount}</Text>
-              <Text style={styles.statLabel}>Indexed</Text>
+            <View style={[styles.statCard, styles.statCardAccent]}>
+              <Text style={[styles.statNumber, styles.statNumberAccent]}>
+                {indexedCount.toLocaleString()}
+              </Text>
+              <Text style={[styles.statLabel, styles.statLabelAccent]}>Indexed</Text>
             </View>
           </View>
 
-          {scanStatus.length > 0 && (
-            <Text style={styles.scanStatus}>{scanStatus}</Text>
-          )}
-
-          {scanError.length > 0 && (
-            <Text style={styles.scanError}>{scanError}</Text>
-          )}
-
-          {scanning ? (
-            <View style={styles.scanningContainer}>
-              <ActivityIndicator size="large" color={theme.colors.primary} />
-              <Text style={styles.scanningText}>Scanning...</Text>
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Screenshot Index</Text>
+              {isCompleted && (
+                <View style={styles.upToDateBadge}>
+                  <Text style={styles.upToDateText}>Up to date</Text>
+                </View>
+              )}
             </View>
-          ) : (
-            <TouchableOpacity style={styles.button} onPress={scanNow}>
-              <Text style={styles.buttonText}>Scan Now</Text>
-            </TouchableOpacity>
-          )}
 
-          <View style={styles.indexContainer}>
             {indexProgress && (
-              <>
+              <View style={styles.progressSection}>
                 <View style={styles.progressBarBackground}>
                   <View
                     style={[
                       styles.progressBarFill,
-                      { width: (getProgressPercent() + '%') as any },
+                      { width: (indexPercent + '%') as any },
                       isCompleted && styles.progressBarComplete,
                     ]}
                   />
                 </View>
                 <Text style={styles.progressLabel}>{getProgressLabel()}</Text>
-              </>
+              </View>
             )}
 
-            <View style={styles.indexButtons}>
+            <View style={styles.indexActions}>
               {!isIndexing && !isPaused && (
-                <TouchableOpacity style={styles.indexButton} onPress={startIndexing}>
-                  <Text style={styles.indexButtonText}>
+                <TouchableOpacity style={styles.primaryButton} onPress={startIndexing}>
+                  <Text style={styles.primaryButtonText}>
                     {isCompleted ? 'Reindex All' : 'Start Indexing'}
                   </Text>
                 </TouchableOpacity>
               )}
 
               {isIndexing && (
-                <TouchableOpacity style={styles.pauseButton} onPress={pauseIndexing}>
-                  <Text style={styles.indexButtonText}>Pause</Text>
-                </TouchableOpacity>
+                <View style={styles.indexingRow}>
+                  <ActivityIndicator size="small" color={theme.colors.primary} />
+                  <Text style={styles.indexingText}>Indexing screenshots...</Text>
+                  <TouchableOpacity style={styles.pauseButton} onPress={pauseIndexing}>
+                    <Text style={styles.pauseButtonText}>Pause</Text>
+                  </TouchableOpacity>
+                </View>
               )}
 
               {isPaused && (
-                <TouchableOpacity style={styles.indexButton} onPress={startIndexing}>
-                  <Text style={styles.indexButtonText}>Resume</Text>
+                <TouchableOpacity style={styles.primaryButton} onPress={startIndexing}>
+                  <Text style={styles.primaryButtonText}>Resume Indexing</Text>
                 </TouchableOpacity>
-              )}
-
-              {isIndexing && (
-                <ActivityIndicator
-                  size="small"
-                  color={theme.colors.primary}
-                  style={styles.indexSpinner}
-                />
               )}
             </View>
           </View>
-        </View>
+
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Screenshot Library</Text>
+            </View>
+
+            {scanStatus.length > 0 && (
+              <Text style={styles.scanStatus}>{scanStatus}</Text>
+            )}
+            {scanError.length > 0 && (
+              <Text style={styles.scanError}>{scanError}</Text>
+            )}
+
+            {scanning ? (
+              <View style={styles.indexingRow}>
+                <ActivityIndicator size="small" color={theme.colors.primary} />
+                <Text style={styles.indexingText}>Scanning for screenshots...</Text>
+              </View>
+            ) : (
+              <TouchableOpacity style={styles.secondaryButton} onPress={scanNow}>
+                <Text style={styles.secondaryButtonText}>Scan for New Screenshots</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <View style={styles.privacyCard}>
+            <Text style={styles.privacyText}>
+              🔒  All processing is on-device. Your screenshots are never uploaded or shared.
+            </Text>
+          </View>
+        </>
       )}
 
       {permissionState === 'denied' && (
-        <View style={styles.center}>
-          <Text style={styles.headline}>Permission needed</Text>
-          <Text style={styles.body}>
+        <View style={styles.permissionCard}>
+          <Text style={styles.permissionTitle}>Permission needed</Text>
+          <Text style={styles.permissionBody}>
             Memory Search needs access to your screenshots to index them.
           </Text>
-          <TouchableOpacity style={styles.button} onPress={request}>
-            <Text style={styles.buttonText}>Try Again</Text>
+          <TouchableOpacity style={styles.primaryButton} onPress={request}>
+            <Text style={styles.primaryButtonText}>Try Again</Text>
           </TouchableOpacity>
         </View>
       )}
 
       {permissionState === 'blocked' && (
-        <View style={styles.center}>
-          <Text style={styles.headline}>Permission blocked</Text>
-          <Text style={styles.body}>
+        <View style={styles.permissionCard}>
+          <Text style={styles.permissionTitle}>Permission blocked</Text>
+          <Text style={styles.permissionBody}>
             Please open Settings and grant photo access to Memory Search.
           </Text>
-          <TouchableOpacity style={styles.button} onPress={openAppSettings}>
-            <Text style={styles.buttonText}>Open Settings</Text>
+          <TouchableOpacity style={styles.primaryButton} onPress={openAppSettings}>
+            <Text style={styles.primaryButtonText}>Open Settings</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -354,194 +369,262 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.background,
   },
   content: {
-    flexGrow: 1,
+    paddingHorizontal: theme.spacing.md,
+    paddingBottom: theme.spacing.xl,
+    gap: theme.spacing.md,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: theme.spacing.md,
-    paddingTop: theme.spacing.xl,
+    alignItems: 'flex-start',
     paddingBottom: theme.spacing.sm,
   },
   headerTitle: {
-    fontSize: theme.fontSize.xl,
-    fontWeight: '700',
+    fontSize: theme.fontSize.xxl,
+    fontWeight: theme.fontWeight.heavy,
     color: theme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+  headerSubtitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.textHint,
+    marginTop: 2,
   },
   settingsButton: {
-    padding: theme.spacing.sm,
+    width: 40,
+    height: 40,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
   },
   settingsIcon: {
-    fontSize: 22,
+    fontSize: 18,
   },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: theme.spacing.md,
-    minHeight: 400,
-  },
-  headline: {
-    fontSize: theme.fontSize.xl,
-    fontWeight: '700',
-    color: theme.colors.textPrimary,
-    textAlign: 'center',
-    marginBottom: theme.spacing.sm,
-  },
-  body: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.textSecondary,
-    textAlign: 'center',
-    marginBottom: theme.spacing.lg,
-    lineHeight: 20,
-  },
-  pills: {
+  statsGrid: {
     flexDirection: 'row',
     gap: theme.spacing.sm,
-    marginBottom: theme.spacing.lg,
-    flexWrap: 'wrap',
-    justifyContent: 'center',
   },
-  pill: {
-    fontSize: theme.fontSize.xs,
-    color: theme.colors.textSecondary,
-    backgroundColor: theme.colors.surface,
-    paddingHorizontal: theme.spacing.sm,
-    paddingVertical: theme.spacing.xs,
-    borderRadius: theme.radius.sm,
-  },
-  button: {
-    backgroundColor: theme.colors.primary,
-    paddingHorizontal: theme.spacing.xl,
-    paddingVertical: theme.spacing.md,
-    borderRadius: theme.radius.md,
-    marginTop: theme.spacing.lg,
-  },
-  buttonText: {
-    color: theme.colors.textPrimary,
-    fontSize: theme.fontSize.md,
-    fontWeight: '600',
-  },
-  statsContainer: {
-    flexDirection: 'row',
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.md,
-    padding: theme.spacing.lg,
-    marginBottom: theme.spacing.lg,
-    width: '100%',
-  },
-  statBox: {
+  statCard: {
     flex: 1,
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
     alignItems: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  statCardAccent: {
+    backgroundColor: theme.colors.primaryGlow,
+    borderColor: theme.colors.primary,
   },
   statNumber: {
-    fontSize: theme.fontSize.xxl,
-    fontWeight: '700',
+    fontSize: theme.fontSize.xl,
+    fontWeight: theme.fontWeight.heavy,
     color: theme.colors.textPrimary,
+  },
+  statNumberAccent: {
+    color: theme.colors.primary,
   },
   statLabel: {
     fontSize: theme.fontSize.xs,
-    color: theme.colors.textSecondary,
-    marginTop: 4,
+    color: theme.colors.textHint,
+    marginTop: 2,
   },
-  statDivider: {
-    width: 1,
-    backgroundColor: theme.colors.divider,
-    marginHorizontal: theme.spacing.sm,
+  statLabelAccent: {
+    color: theme.colors.primaryLight,
   },
-  scanStatus: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.textSecondary,
-    textAlign: 'center',
-    marginBottom: theme.spacing.sm,
+  sectionCard: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.lg,
+    padding: theme.spacing.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    gap: theme.spacing.md,
   },
-  scanError: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.error,
-    textAlign: 'center',
-    marginBottom: theme.spacing.sm,
-  },
-  scanningContainer: {
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: theme.spacing.lg,
   },
-  scanningText: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.textSecondary,
-    marginTop: theme.spacing.sm,
+  sectionTitle: {
+    fontSize: theme.fontSize.md,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.textPrimary,
   },
-  amberBanner: {
-    backgroundColor: theme.colors.surface,
-    borderLeftWidth: 3,
-    borderLeftColor: theme.colors.amber,
-    padding: theme.spacing.md,
-    borderRadius: theme.radius.sm,
-    marginBottom: theme.spacing.lg,
-    width: '100%',
+  upToDateBadge: {
+    backgroundColor: theme.colors.successDim,
+    borderRadius: theme.radius.full,
+    paddingHorizontal: theme.spacing.sm,
+    paddingVertical: 3,
   },
-  amberText: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.textSecondary,
-    marginBottom: theme.spacing.xs,
+  upToDateText: {
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.success,
+    fontWeight: theme.fontWeight.semibold,
   },
-  amberLink: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.primary,
-    fontWeight: '600',
-  },
-  indexContainer: {
-    width: '100%',
-    marginTop: theme.spacing.lg,
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.md,
-    padding: theme.spacing.md,
+  progressSection: {
+    gap: theme.spacing.xs,
   },
   progressBarBackground: {
-    height: 6,
+    height: 4,
     backgroundColor: theme.colors.surfaceVariant,
-    borderRadius: 3,
+    borderRadius: 2,
     overflow: 'hidden',
-    marginBottom: theme.spacing.sm,
   },
   progressBarFill: {
     height: '100%',
     backgroundColor: theme.colors.primary,
-    borderRadius: 3,
+    borderRadius: 2,
   },
   progressBarComplete: {
     backgroundColor: theme.colors.success,
   },
   progressLabel: {
     fontSize: theme.fontSize.xs,
-    color: theme.colors.textSecondary,
-    textAlign: 'center',
-    marginBottom: theme.spacing.sm,
+    color: theme.colors.textHint,
   },
-  indexButtons: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+  indexActions: {
     gap: theme.spacing.sm,
   },
-  indexButton: {
+  indexingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+  },
+  indexingText: {
+    flex: 1,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.textSecondary,
+  },
+  primaryButton: {
     backgroundColor: theme.colors.primary,
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.sm,
-    borderRadius: theme.radius.sm,
+    borderRadius: theme.radius.md,
+    paddingVertical: theme.spacing.md,
+    alignItems: 'center',
+    ...theme.shadow.primary,
+  },
+  primaryButtonText: {
+    fontSize: theme.fontSize.md,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.textPrimary,
+  },
+  secondaryButton: {
+    backgroundColor: theme.colors.surfaceVariant,
+    borderRadius: theme.radius.md,
+    paddingVertical: theme.spacing.md,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  secondaryButtonText: {
+    fontSize: theme.fontSize.md,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.textSecondary,
   },
   pauseButton: {
     backgroundColor: theme.colors.surfaceVariant,
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.sm,
     borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.xs,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
   },
-  indexButtonText: {
-    color: theme.colors.textPrimary,
+  pauseButtonText: {
     fontSize: theme.fontSize.sm,
-    fontWeight: '600',
+    color: theme.colors.textSecondary,
+    fontWeight: theme.fontWeight.medium,
   },
-  indexSpinner: {
-    marginLeft: theme.spacing.sm,
+  scanStatus: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.textSecondary,
+  },
+  scanError: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.error,
+  },
+  permissionCard: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.lg,
+    padding: theme.spacing.xl,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    gap: theme.spacing.md,
+    marginTop: theme.spacing.xl,
+  },
+  permissionIconContainer: {
+    width: 64,
+    height: 64,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.surfaceVariant,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  permissionIcon: {
+    fontSize: 28,
+  },
+  permissionTitle: {
+    fontSize: theme.fontSize.lg,
+    fontWeight: theme.fontWeight.bold,
+    color: theme.colors.textPrimary,
+    textAlign: 'center',
+  },
+  permissionBody: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 22,
+  },
+  amberBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.colors.amberDim,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+    borderWidth: 1,
+    borderColor: theme.colors.amber,
+    gap: theme.spacing.sm,
+  },
+  amberIcon: {
+    fontSize: 18,
+  },
+  amberContent: {
+    flex: 1,
+  },
+  amberTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.amber,
+  },
+  amberBody: {
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.textSecondary,
+  },
+  amberButton: {
+    backgroundColor: theme.colors.amber,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.xs,
+  },
+  amberButtonText: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.bold,
+    color: theme.colors.textInverse,
+  },
+  privacyCard: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  privacyText: {
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.textHint,
+    textAlign: 'center',
+    lineHeight: 18,
   },
 });

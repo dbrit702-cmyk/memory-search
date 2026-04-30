@@ -17,6 +17,7 @@
     "web": "expo start --web"
   },
   "dependencies": {
+    "@expo/vector-icons": "^15.0.3",
     "@op-engineering/op-sqlite": "^15.2.12",
     "@react-native-ml-kit/barcode-scanning": "^2.0.0",
     "@react-native-ml-kit/image-labeling": "^2.0.0",
@@ -27,6 +28,7 @@
     "expo-file-system": "~19.0.22",
     "expo-image": "~3.0.11",
     "expo-media-library": "~18.2.1",
+    "expo-splash-screen": "~31.0.13",
     "expo-status-bar": "~3.0.9",
     "react": "19.1.0",
     "react-native": "0.81.5",
