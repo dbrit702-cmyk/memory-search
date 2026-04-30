@@ -32,8 +32,25 @@ export function runMigration001(db: DB): void {
     updated_at INTEGER NOT NULL
   )`);
 
+  db.executeSync(`CREATE TABLE IF NOT EXISTS image_labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    source TEXT NOT NULL DEFAULT 'mlkit-image-labeling',
+    labeled_at INTEGER NOT NULL
+  )`);
+
   db.executeSync(`CREATE VIRTUAL TABLE IF NOT EXISTS ocr_text_fts USING fts5(
     text,
+    asset_id UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2'
+  )`);
+
+  db.executeSync(`CREATE VIRTUAL TABLE IF NOT EXISTS asset_search_fts USING fts5(
+    ocr_text,
+    labels_text,
+    date_text,
     asset_id UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
   )`);
@@ -70,8 +87,10 @@ export function runMigration001(db: DB): void {
   db.executeSync(`CREATE INDEX IF NOT EXISTS idx_media_is_deleted ON media_assets(is_deleted)`);
   db.executeSync(`CREATE INDEX IF NOT EXISTS idx_ocr_has_text ON ocr_results(has_text)`);
   db.executeSync(`CREATE INDEX IF NOT EXISTS idx_jobs_status ON index_jobs(status)`);
+  db.executeSync(`CREATE INDEX IF NOT EXISTS idx_labels_asset_id ON image_labels(asset_id)`);
+  db.executeSync(`CREATE INDEX IF NOT EXISTS idx_labels_confidence ON image_labels(confidence)`);
 
-  // Triggers
+  // Triggers for ocr_text_fts
   db.executeSync(`CREATE TRIGGER IF NOT EXISTS ocr_results_ai
     AFTER INSERT ON ocr_results BEGIN
       INSERT INTO ocr_text_fts(rowid, text, asset_id)
@@ -105,8 +124,40 @@ export function initializeDatabase(db: DB): void {
     const currentVersion = result.rows?.[0]?.value ?? null;
     if (!currentVersion) {
       runMigration001(db);
+    } else {
+      runMigration002(db);
     }
   } catch (e) {
     runMigration001(db);
+  }
+}
+
+export function runMigration002(db: DB): void {
+  try {
+    db.executeSync(`CREATE TABLE IF NOT EXISTS image_labels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asset_id INTEGER NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      confidence REAL NOT NULL,
+      source TEXT NOT NULL DEFAULT 'mlkit-image-labeling',
+      labeled_at INTEGER NOT NULL
+    )`);
+
+    db.executeSync(`CREATE VIRTUAL TABLE IF NOT EXISTS asset_search_fts USING fts5(
+      ocr_text,
+      labels_text,
+      date_text,
+      asset_id UNINDEXED,
+      tokenize = 'unicode61 remove_diacritics 2'
+    )`);
+
+    db.executeSync(`CREATE INDEX IF NOT EXISTS idx_labels_asset_id ON image_labels(asset_id)`);
+    db.executeSync(`CREATE INDEX IF NOT EXISTS idx_labels_confidence ON image_labels(confidence)`);
+
+    db.executeSync(
+      "INSERT OR REPLACE INTO app_state (key, value) VALUES ('schema_version', '2')"
+    );
+  } catch (e) {
+    // Tables may already exist
   }
 }

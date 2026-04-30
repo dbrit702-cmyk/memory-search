@@ -1,7 +1,10 @@
 import { screenshotSource } from '../media/screenshotSource';
 import { toFileUri, recognizeText } from '../ocr/ocrService';
+import { labelImage, getIndexableLabels, buildDateText } from '../ocr/labelingService';
 import { upsertAsset, findByAssetId } from '../db/repositories/mediaAssetsRepo';
 import { upsertOcrResult } from '../db/repositories/ocrResultsRepo';
+import { upsertLabels } from '../db/repositories/imageLabelsRepo';
+import { upsertAssetSearch } from '../db/repositories/assetSearchRepo';
 import {
   enqueueJobs,
   getNextPendingBatch,
@@ -70,7 +73,7 @@ async function runLoop(): Promise<void> {
       try {
         const db_result = await import('../db/database').then(m =>
           m.getDatabase().executeSync(
-            'SELECT asset_id, uri FROM media_assets WHERE id = ?',
+            'SELECT id, asset_id, uri, created_at FROM media_assets WHERE id = ?',
             [assetDbId]
           )
         );
@@ -84,14 +87,40 @@ async function runLoop(): Promise<void> {
         }
 
         const fileUri = await toFileUri(row.uri, row.asset_id);
-        const result = await recognizeText(fileUri);
+
+        // Step 1 — OCR
+        const ocrResult = await recognizeText(fileUri);
         upsertOcrResult(
           assetDbId,
-          result.text,
-          result.hasText,
-          result.wordCount,
-          result.durationMs
+          ocrResult.text,
+          ocrResult.hasText,
+          ocrResult.wordCount,
+          ocrResult.durationMs
         );
+
+        // Step 2 — Image labeling + barcode detection
+        const labelResult = await labelImage(fileUri);
+        upsertLabels(assetDbId, labelResult.labels);
+
+        // Step 3 — Build combined search index
+        const indexableLabels = getIndexableLabels(labelResult.labels);
+        const barcodeText = labelResult.barcodes
+          .map(b => b.rawValue)
+          .join(' ');
+        const dateText = buildDateText(row.created_at);
+
+        const labelsText = [
+          ...indexableLabels,
+          barcodeText,
+        ].filter(s => s.length > 0).join(' ');
+
+        upsertAssetSearch(
+          assetDbId,
+          ocrResult.text,
+          labelsText,
+          dateText
+        );
+
         markDone(assetDbId);
         succeeded++;
       } catch (e: any) {
@@ -107,7 +136,6 @@ async function runLoop(): Promise<void> {
       }
 
       emitProgress('running');
-
       await new Promise(r => setTimeout(r, 0));
     }
 

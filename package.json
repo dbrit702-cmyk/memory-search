@@ -18,6 +18,8 @@
   },
   "dependencies": {
     "@op-engineering/op-sqlite": "^15.2.12",
+    "@react-native-ml-kit/barcode-scanning": "^2.0.0",
+    "@react-native-ml-kit/image-labeling": "^2.0.0",
     "@react-native-ml-kit/text-recognition": "^2.0.0",
     "@react-navigation/bottom-tabs": "^7.15.10",
     "@react-navigation/native": "^7.2.2",

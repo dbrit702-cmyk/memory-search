@@ -20,11 +20,11 @@ export function search(rawQuery: string, limit: number = 50): SearchResult[] {
   try {
     const result = db.executeSync(
       `SELECT m.id, m.asset_id, m.uri, m.created_at, m.album_name,
-              snippet(ocr_text_fts, 0, '[', ']', '...', 24) AS snippet,
-              bm25(ocr_text_fts) AS rank
-       FROM ocr_text_fts
-       JOIN media_assets m ON m.id = ocr_text_fts.asset_id
-       WHERE ocr_text_fts MATCH ?
+              snippet(asset_search_fts, 0, '[', ']', '...', 24) AS snippet,
+              bm25(asset_search_fts) AS rank
+       FROM asset_search_fts
+       JOIN media_assets m ON m.id = asset_search_fts.asset_id
+       WHERE asset_search_fts MATCH ?
        AND m.is_deleted = 0
        ORDER BY m.created_at DESC
        LIMIT ?`,
