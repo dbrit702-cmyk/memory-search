@@ -13,6 +13,8 @@ import RootNavigator from './src/app/RootNavigator';
 import { theme } from './src/app/theme';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const ICON_SIZE = SCREEN_WIDTH * 0.75;
+const ICON_RADIUS = ICON_SIZE * 0.40;
 
 SplashScreen.preventAutoHideAsync();
 
@@ -78,11 +80,13 @@ export default function App() {
               transform: [{ scale: splashScale }],
             },
           ]}>
-          <Image
-            source={require('./assets/splash-icon.png')}
-            style={styles.splashImage}
-            resizeMode="contain"
-          />
+          <View style={styles.splashImageWrapper}>
+            <Image
+              source={require('./assets/splash-icon.png')}
+              style={styles.splashImage}
+              resizeMode="cover"
+            />
+          </View>
         </Animated.View>
       </Animated.View>
     </SafeAreaProvider>
@@ -105,8 +109,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  splashImageWrapper: {
+    width: ICON_SIZE,
+    height: ICON_SIZE,
+    borderRadius: ICON_RADIUS,
+    overflow: 'hidden',
+  },
   splashImage: {
-    width: SCREEN_WIDTH * 0.75,
-    height: SCREEN_WIDTH * 0.75,
+    width: ICON_SIZE,
+    height: ICON_SIZE,
   },
 });
