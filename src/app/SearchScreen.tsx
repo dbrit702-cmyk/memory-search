@@ -21,8 +21,24 @@ import { theme } from './theme';
 import { search, SearchResult } from '../search/searchService';
 import { countIndexed } from '../db/repositories/ocrResultsRepo';
 import { saveRecentSearch, getRecentSearches } from '../utils/recentSearches';
+import { checkAndPromptReview } from '../utils/reviewPrompt';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+
+const CARD_HEIGHT = 112;
+const THUMBNAIL_SIZE = 88;
+const ACCENT_BAR_WIDTH = 3;
+const CARD_PADDING = 12;
+
+function normalizeSnippet(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\uFFFD/g, '')
+    .replace(/[\u0080-\u009F]/g, '')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/\n+/g, ' ')
+    .trim();
+}
 
 export default function SearchScreen() {
   const insets = useSafeAreaInsets();
@@ -38,6 +54,7 @@ export default function SearchScreen() {
   const inputRef = React.useRef<TextInput>(null);
   const expandAnim = React.useRef(new Animated.Value(0)).current;
   const fadeAnim = React.useRef(new Animated.Value(1)).current;
+  const searchCountRef = React.useRef(0);
 
   React.useEffect(() => {
     setIndexedCount(countIndexed());
@@ -91,6 +108,8 @@ export default function SearchScreen() {
       setSearched(true);
       if (found.length > 0) {
         saveRecentSearch(text);
+        searchCountRef.current += 1;
+        checkAndPromptReview(searchCountRef.current);
       }
     } catch (e) {
       setResults([]);
@@ -126,9 +145,13 @@ export default function SearchScreen() {
   }
 
   function renderSnippet(snippet: string) {
-    const parts = snippet.split(/(\[[^\]]*\])/g);
+    const normalized = normalizeSnippet(snippet);
+    const parts = normalized.split(/(\[[^\]]*\])/g);
     return (
-      <Text style={styles.snippetText} numberOfLines={3}>
+      <Text
+        style={styles.snippetText}
+        numberOfLines={2}
+        ellipsizeMode="tail">
         {parts.map((part, i) => {
           if (part.startsWith('[') && part.endsWith(']')) {
             return (
@@ -269,6 +292,11 @@ export default function SearchScreen() {
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
             ItemSeparatorComponent={() => <View style={styles.separator} />}
+            getItemLayout={(_, index) => ({
+              length: CARD_HEIGHT + theme.spacing.sm,
+              offset: (CARD_HEIGHT + theme.spacing.sm) * index,
+              index,
+            })}
           />
         </>
       )}
@@ -342,9 +370,7 @@ export default function SearchScreen() {
             {searched && !searching && results.length === 0 && (
               <View style={styles.emptyState}>
                 <Text style={styles.emptyHeadline}>No results found</Text>
-                <Text style={styles.emptyBody}>
-                  Try different keywords.
-                </Text>
+                <Text style={styles.emptyBody}>Try different keywords.</Text>
               </View>
             )}
 
@@ -364,6 +390,11 @@ export default function SearchScreen() {
                   keyboardShouldPersistTaps="handled"
                   showsVerticalScrollIndicator={false}
                   ItemSeparatorComponent={() => <View style={styles.separator} />}
+                  getItemLayout={(_, index) => ({
+                    length: CARD_HEIGHT + theme.spacing.sm,
+                    offset: (CARD_HEIGHT + theme.spacing.sm) * index,
+                    index,
+                  })}
                 />
               </>
             )}
@@ -620,22 +651,25 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: theme.colors.border,
-    minHeight: 120,
+    height: CARD_HEIGHT,
   },
   cardAccentBar: {
-    width: 3,
+    width: ACCENT_BAR_WIDTH,
     backgroundColor: theme.colors.primary,
   },
   thumbnail: {
-    width: 100,
-    height: '100%',
-    minHeight: 120,
+    width: THUMBNAIL_SIZE,
+    height: THUMBNAIL_SIZE,
+    alignSelf: 'center',
+    marginLeft: CARD_PADDING - 4,
+    marginRight: CARD_PADDING - 4,
+    borderRadius: theme.radius.sm,
   },
   resultInfo: {
     flex: 1,
-    padding: theme.spacing.md,
+    paddingVertical: CARD_PADDING,
+    paddingRight: CARD_PADDING,
     justifyContent: 'space-between',
-    gap: theme.spacing.xs,
   },
   resultHeader: {
     flexDirection: 'row',
@@ -662,11 +696,12 @@ const styles = StyleSheet.create({
   snippetWrapper: {
     flex: 1,
     justifyContent: 'center',
+    paddingVertical: 4,
   },
   snippetText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.textSecondary,
-    lineHeight: 20,
+    lineHeight: 19,
   },
   snippetHighlight: {
     color: theme.colors.primary,
